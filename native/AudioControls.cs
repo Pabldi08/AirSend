@@ -102,7 +102,7 @@ public sealed partial class MainWindow
             try { await ReadAudioOutputs(); }
             catch (InvalidOperationException error)
             {
-                MuteStatus.Text = error.Message;
+                MuteStatus.Text = DescribeError(error.Message);
                 MuteStatus.Visibility = Visibility.Visible;
             }
             await ReadAudioApps();
@@ -287,9 +287,9 @@ public sealed partial class MainWindow
     private async Task StartGroup(Receiver[] members, Receiver? pair)
     {
         if (pair is not null && !IsCompletePair(pair))
-            throw new InvalidOperationException(L("Pareja estéreo incompleta.", "Incomplete stereo pair."));
+            throw new UserException(L("Pareja estéreo incompleta.", "Incomplete stereo pair."));
         var routes = members.Select(member => GroupRoute(member, pair)
-            ?? throw new InvalidOperationException(L("Receptor no disponible.", "Receiver unavailable."))).ToArray();
+            ?? throw new UserException(L("Receptor no disponible.", "Receiver unavailable."))).ToArray();
         await WithCancellation(() => NativeEngine.Invoke(new
         {
             command = "start_group_streaming",
@@ -330,7 +330,7 @@ public sealed partial class MainWindow
         cancelRequested = true;
         UpdateAudioControls();
         try { await Stop(); }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { ShowError(error); }
     }
 
     private void SetMuteStatus(string? status)
@@ -360,7 +360,8 @@ public sealed partial class MainWindow
             synchronized = recovering = false;
             ReceiverVolumes.Children.Clear();
             receiverVolumeSignature = null;
-            Status.Text = L("Se interrumpió la reproducción: ", "Playback was interrupted: ") + failure.GetProperty("code").GetString();
+            var code = failure.GetProperty("code").GetString() ?? "";
+            ShowProblem(L("Se interrumpió la reproducción. ", "Playback was interrupted. ") + DescribeError(code));
             return;
         }
         var phase = status.GetProperty("status").GetString();
@@ -373,9 +374,10 @@ public sealed partial class MainWindow
                 active.Clear();
                 ReceiverVolumes.Children.Clear();
                 receiverVolumeSignature = null;
-                Status.Text = phase == "standby"
-                    ? L("AirSend ha liberado el altavoz. Pulsa Reanudar para volver a emitir.", "AirSend released the speaker. Select Resume to start sending audio.")
-                    : L("Se interrumpió la reproducción. Pulsa Reanudar para volver a emitir.", "Playback was interrupted. Select Resume to start sending audio.");
+                if (phase == "standby")
+                    Status.Text = L("AirSend ha liberado el altavoz. Pulsa Reanudar para volver a emitir.", "AirSend released the speaker. Select Resume to start sending audio.");
+                else
+                    ShowProblem(L("Se interrumpió la reproducción. Pulsa Reanudar para volver a emitir.", "Playback was interrupted. Select Resume to start sending audio."));
             }
             recovering = false;
             return;
@@ -428,7 +430,7 @@ public sealed partial class MainWindow
                 {
                     await NativeEngine.Invoke(new { command = "set_receiver_volume", ip, port, volume = slider.Value / 100 });
                 }
-                catch (Exception error) { Status.Text = error.Message; }
+                catch (Exception error) { ShowError(error); }
             };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(slider, L("Volumen de ", "Volume for ") + label);
             slider.ValueChanged += (_, _) => { timer.Stop(); timer.Start(); };

@@ -54,7 +54,7 @@
                 <NavigationViewItem x:Name="SettingsButton" Icon="Setting" SelectsOnInvoked="False">
                     <FlyoutBase.AttachedFlyout>
                         <Flyout Placement="RightEdgeAlignedBottom">
-                            <StackPanel Spacing="12" MinWidth="220">
+                            <StackPanel Spacing="12" Width="260">
                                 <ComboBox x:Name="ThemeChoice" HorizontalAlignment="Stretch" SelectionChanged="OnThemeChanged">
                                     <ComboBoxItem x:Name="SystemThemeItem" Tag="system" />
                                     <ComboBoxItem x:Name="LightThemeItem" Tag="light" />
@@ -65,6 +65,14 @@
                                     <ComboBoxItem Content="English" Tag="en" />
                                 </ComboBox>
                                 <HyperlinkButton x:Name="Updates" Padding="0" NavigateUri="https://github.com/Pabldi08/AirSend/releases/latest" />
+                                <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                <StackPanel Spacing="6">
+                                    <TextBlock x:Name="AboutVersion" FontWeight="SemiBold" />
+                                    <HyperlinkButton x:Name="PrivacyLink" Padding="0" NavigateUri="https://github.com/Pabldi08/AirSend/blob/main/PRIVACY.md" />
+                                    <HyperlinkButton x:Name="HelpLink" Padding="0" NavigateUri="https://github.com/Pabldi08/AirSend/issues" />
+                                    <HyperlinkButton x:Name="SourceLink" Padding="0" NavigateUri="https://github.com/Pabldi08/AirSend" />
+                                    <TextBlock x:Name="TrademarkNotice" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.75" />
+                                </StackPanel>
                             </StackPanel>
                         </Flyout>
                     </FlyoutBase.AttachedFlyout>
@@ -90,6 +98,19 @@
                             </StackPanel>
                         </Grid>
                         <StackPanel x:Name="Receivers" Spacing="8" />
+                        <Border x:Name="EmptySpeakers" Visibility="Collapsed" Style="{StaticResource ReceiverCardStyle}" Padding="16"
+                                AutomationProperties.LiveSetting="Polite">
+                            <Grid>
+                                <StackPanel x:Name="SearchingPanel" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                                    <ProgressRing x:Name="SearchingRing" Width="20" Height="20" />
+                                    <TextBlock x:Name="SearchingText" VerticalAlignment="Center" />
+                                </StackPanel>
+                                <StackPanel x:Name="NoSpeakersPanel" Spacing="6" Visibility="Collapsed">
+                                    <TextBlock x:Name="NoSpeakersTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="NoSpeakersHelp" TextWrapping="Wrap" Opacity="0.8" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                             <StackPanel Spacing="3">

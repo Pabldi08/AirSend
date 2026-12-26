@@ -247,6 +247,10 @@ async fn execute(host: &NativeHost, mut request: Map<String, Value>) -> Result<V
             app.store()
                 .set("language", argument::<Value>(&mut request, "language")?)?,
         ),
+        "get_tray_hint_seen" => serialize(app.store().get("tray_hint_seen").is_some()),
+        "save_tray_hint_seen" => {
+            serialize(app.store().set("tray_hint_seen", Value::Bool(true))?)
+        }
         "get_theme" => serialize(app.store().get("theme")),
         "save_theme" => {
             let theme: String = argument(&mut request, "theme")?;

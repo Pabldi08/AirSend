@@ -39,8 +39,15 @@ public sealed partial class MainWindow : Window
         public string Description(bool shorten)
         {
             if (Members is not null) return string.Join(" + ", Members.Select(member => member.Name));
-            return $"{Routes[0].Kind} · {Address(shorten)}"
-                + (Routes.Any(d => d.AirPlay2) ? " · AirPlay 2" : "");
+            var kind = Routes[0].Kind switch
+            {
+                "homepod" => "HomePod",
+                "appletv" => "Apple TV",
+                "airportexpress" => "AirPort Express",
+                _ => null
+            };
+            var protocol = Routes.Any(d => d.AirPlay2) ? "AirPlay 2" : "AirPlay";
+            return kind is null ? $"{protocol} · {Address(shorten)}" : $"{kind} · {Address(shorten)} · {protocol}";
         }
     }
 
@@ -73,19 +80,20 @@ public sealed partial class MainWindow : Window
             AppWindow.TitleBar.ButtonInactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
         }
         Root.ActualThemeChanged += (_, _) => UpdateCaptionTheme();
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(1120, 790));
+        ResizeForDisplay();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "AirSend.ico"));
         tray = new TrayIcon(WinRT.Interop.WindowNative.GetWindowHandle(this),
             Path.Combine(AppContext.BaseDirectory, "AirSend.ico"),
             () => DispatcherQueue.TryEnqueue(ToggleWindow),
-            () => DispatcherQueue.TryEnqueue(async () => await Run(Stop)),
-            () => DispatcherQueue.TryEnqueue(async () => await Quit()));
+            () => DispatcherQueue.TryEnqueue(OnTrayMenu),
+            NativeEngine.Shutdown);
         AppWindow.Closing += async (_, args) =>
         {
             if (quitting) return;
             args.Cancel = true;
-            if (tray.IsAvailable) HideToTray();
-            else await Quit();
+            if (!tray.IsAvailable) { await Quit(); return; }
+            HideToTray();
+            ShowTrayHint();
         };
 
         english = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "es";
@@ -119,33 +127,47 @@ public sealed partial class MainWindow : Window
         await Run(async () => { await LoadSettings(); await Bootstrap(); });
     }
 
+    private Windows.Graphics.RectInt32 WorkArea => Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id,
+        Microsoft.UI.Windowing.DisplayAreaFallback.Nearest).WorkArea;
+
+    /// <summary>Opens at a size that fits the screen, also on small laptops with scaling.</summary>
+    private void ResizeForDisplay()
+    {
+        var scale = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96d;
+        var area = WorkArea;
+        var width = Math.Min((int)(1120 * scale), area.Width);
+        var height = Math.Min((int)(790 * scale), area.Height);
+        AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(area.X + (area.Width - width) / 2,
+            area.Y + (area.Height - height) / 2, width, height));
+    }
+
     private void UpdateMinimumWindowSize(double scale)
     {
         if (AppWindow.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter presenter) return;
-        var width = (int)Math.Ceiling(960 * scale);
-        var height = (int)Math.Ceiling(620 * scale);
+        var area = WorkArea;
+        var width = Math.Min((int)Math.Ceiling(960 * scale), area.Width);
+        var height = Math.Min((int)Math.Ceiling(620 * scale), area.Height);
         if (presenter.PreferredMinimumWidth != width) presenter.PreferredMinimumWidth = width;
         if (presenter.PreferredMinimumHeight != height) presenter.PreferredMinimumHeight = height;
     }
 
+    private bool IsMinimized => AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter
+        { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized };
+
     private void ToggleWindow()
     {
-        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter &&
-            presenter.State == Microsoft.UI.Windowing.OverlappedPresenterState.Minimized)
-        {
-            AppWindow.Show();
-            presenter.Restore();
-            Activate();
-            UpdateRefreshTimer();
-            return;
-        }
-        if (AppWindow.IsVisible) HideToTray();
-        else
-        {
-            AppWindow.Show();
-            Activate();
-            UpdateRefreshTimer();
-        }
+        if (AppWindow.IsVisible && !IsMinimized) HideToTray();
+        else ShowWindow();
+    }
+
+    internal void ShowWindow()
+    {
+        if (quitting) return;
+        AppWindow.Show();
+        if (IsMinimized) ((Microsoft.UI.Windowing.OverlappedPresenter)AppWindow.Presenter).Restore();
+        Activate();
+        SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        UpdateRefreshTimer();
     }
 
     private void HideToTray()
@@ -199,18 +221,18 @@ public sealed partial class MainWindow : Window
         ExportDiagnostics.Content = L("Exportar diagnóstico", "Export diagnostics");
         CurrentOutput.Text = L("Salida actual", "Current output");
         LocalizePreferences();
+        LocalizeEmptySpeakers();
         RenderReceiverRows();
-        tray.ShowLabel = L("Mostrar / ocultar ventana", "Show / hide window");
-        tray.QuitLabel = L("Salir", "Quit");
-        tray.StopLabel = L("Parar reproducción", "Stop playback");
         UpdateControls();
     }
+
+    private bool CanStop => active.Count != 0 || recovering || pendingResume is not null;
 
     private void UpdateControls()
     {
         OutputName.Text = output?.Name ?? L("Ningún altavoz conectado", "No speaker connected");
-        var canStop = active.Count != 0 || recovering || pendingResume is not null;
-        tray.CanStop = canStop && !busy;
+        var canStop = CanStop;
+        UpdateTrayTip();
         Play.Content = canStop ? L("Parar", "Stop") : L("Enviar audio del PC", "Send PC audio");
         Play.Style = (Style)Root.Resources[canStop ? "StopAudioStyle" : "SendAudioStyle"];
         Play.IsEnabled = !busy && (output is not null || canStop);
@@ -219,6 +241,7 @@ public sealed partial class MainWindow : Window
         Scan.IsEnabled = !busy;
         AddManual.IsEnabled = !busy && ValidEndpoint(Endpoint.Text);
         UpdateReceiverActions();
+        UpdateEmptySpeakers();
         RefreshExperience();
         UpdateAudioControls();
         Volume.Header = $"{L("Volumen general", "Overall volume")} · {Volume.Value:0}%";
@@ -231,19 +254,7 @@ public sealed partial class MainWindow : Window
         UpdateControls();
         try { await work(); }
         catch (Exception error) when (cancelRequested && error.Message == "session_cancelled") { }
-        catch (InvalidOperationException error) when (error.Message == "receiver_in_use")
-        {
-            Status.Text = L("El altavoz está en uso por otro dispositivo.", "The speaker is in use by another device.");
-        }
-        catch (InvalidOperationException error) when (AppAudioError(error.Message) is not null)
-        {
-            Status.Text = AppAudioError(error.Message);
-        }
-        catch (InvalidOperationException error) when (AirPlayError(error.Message) is { } message)
-        {
-            Status.Text = message;
-        }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { ShowError(error); }
         finally
         {
             cancelRequested = false;
@@ -284,6 +295,8 @@ public sealed partial class MainWindow : Window
     {
         ScanProgress.IsActive = true;
         ScanProgress.Visibility = Visibility.Visible;
+        searchStarted = Environment.TickCount64;
+        UpdateEmptySpeakers();
         try
         {
             await NativeEngine.Invoke(new { command = "start_discovery_stream" });
@@ -313,7 +326,7 @@ public sealed partial class MainWindow : Window
                 await RefreshDiagnostics();
             }
         }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { ShowError(error); }
         finally
         {
             refreshing = false;
@@ -410,6 +423,11 @@ public sealed partial class MainWindow : Window
     private static bool IsAvailable(Receiver receiver) =>
         receiver.Members is not null ? IsCompletePair(receiver) : receiver.Routes.Any(route => route.Available);
 
+    private bool IsConnected(Receiver receiver) => receiver.Id == output?.Id || active.ContainsKey(receiver.Id);
+
+    private bool CanToggle(Receiver receiver) =>
+        !busy && (IsConnected(receiver) || (!synchronized && IsAvailable(receiver)));
+
     private void UpdateReceiverActions()
     {
         foreach (Border card in Receivers.Children)
@@ -417,12 +435,12 @@ public sealed partial class MainWindow : Window
             var row = (Grid)card.Child;
             var action = (Button)row.Children[1];
             var receiver = (Receiver)action.Tag;
-            var connected = receiver.Id == output?.Id || active.ContainsKey(receiver.Id);
+            var connected = IsConnected(receiver);
             var label = connected ? L("Desconectar", "Disconnect") : L("Conectar", "Connect");
             action.Content = label;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(action, $"{label} {receiver.Name}");
             action.Style = (Style)Root.Resources[connected ? "ReceiverDisconnectStyle" : "ReceiverConnectStyle"];
-            action.IsEnabled = !busy && (connected || (!synchronized && IsAvailable(receiver)));
+            action.IsEnabled = CanToggle(receiver);
             card.Style = (Style)Root.Resources[connected ? "ConnectedReceiverCardStyle" : "ReceiverCardStyle"];
         }
     }
@@ -438,6 +456,7 @@ public sealed partial class MainWindow : Window
     private async Task Bootstrap()
     {
         await NativeEngine.Invoke(new { command = "start_discovery_stream" });
+        searchStarted = Environment.TickCount64;
         var last = await NativeEngine.Invoke(new { command = "get_last_device" });
         if (last.ValueKind != JsonValueKind.Object || last.GetProperty("ip").GetString() is not { Length: > 0 } ip) return;
         var port = last.GetProperty("port").GetInt32();
@@ -488,7 +507,7 @@ public sealed partial class MainWindow : Window
                 if (command != "connect_device" && error.Message is not ("stream: timeout" or "stream: transport")) break;
             }
         }
-        throw lastError ?? new InvalidOperationException(L("El receptor no tiene dirección IP.", "The receiver has no IP address."));
+        throw lastError ?? new UserException(L("El receptor no tiene dirección IP.", "The receiver has no IP address."));
     }
 
     private async Task Stream(Receiver receiver, string command, (string Ip, int Port)? preferred = null)
@@ -496,7 +515,7 @@ public sealed partial class MainWindow : Window
         if (receiver.Members is not null)
         {
             if (command == "add_streaming")
-                throw new InvalidOperationException(L("Detén la reproducción para añadir una pareja estéreo.", "Stop playback before adding a stereo pair."));
+                throw new UserException(L("Detén la reproducción para añadir una pareja estéreo.", "Stop playback before adding a stereo pair."));
             await StartGroup(receiver.Members, receiver);
             return;
         }
@@ -529,7 +548,7 @@ public sealed partial class MainWindow : Window
 
     private async void OnPlay(object sender, RoutedEventArgs args) => await Run(async () =>
     {
-        if (active.Count != 0 || recovering || pendingResume is not null) await Stop();
+        if (CanStop) await Stop();
         else if (output is not null) await Stream(output, "start_streaming", connectedRoute);
     });
 
@@ -540,15 +559,9 @@ public sealed partial class MainWindow : Window
         {
             await WithCancellation(() => NativeEngine.Invoke(new { command = "resume_streaming" }));
         }
-        catch (InvalidOperationException error) when (!cancelRequested && error.Message == "receiver_in_use")
-        {
-            Status.Text = L("El altavoz está en uso por otro dispositivo.", "The speaker is in use by another device.");
-            return;
-        }
         catch (InvalidOperationException error) when (!cancelRequested)
         {
-            Status.Text = AppAudioError(error.Message) ?? AirPlayError(error.Message) ??
-                L("No se pudo reanudar. Comprueba el altavoz y vuelve a intentarlo.", "Could not resume. Check the speaker and try again.");
+            ShowError(error);
             return;
         }
         if (cancelRequested) return;
@@ -572,9 +585,13 @@ public sealed partial class MainWindow : Window
         _ => null,
     };
 
-    private async void OnConnect(object sender, RoutedEventArgs args) => await Run(async () =>
+    private async void OnConnect(object sender, RoutedEventArgs args)
     {
-        if (sender is not Button { Tag: Receiver receiver }) return;
+        if (sender is Button { Tag: Receiver receiver }) await Run(() => ToggleReceiver(receiver, confirmSwitch: true));
+    }
+
+    private async Task ToggleReceiver(Receiver receiver, bool confirmSwitch)
+    {
         if (pendingResume is not null) await Stop();
         if (synchronized)
         {
@@ -613,7 +630,7 @@ public sealed partial class MainWindow : Window
         }
         else if (active.Count == 0)
         {
-            if (receiver.Members is not null && !IsCompletePair(receiver)) throw new InvalidOperationException(L("Pareja estéreo incompleta.", "Incomplete stereo pair."));
+            if (receiver.Members is not null && !IsCompletePair(receiver)) throw new UserException(L("Pareja estéreo incompleta.", "Incomplete stereo pair."));
             connectedRoute = receiver.Members is null
                 ? await WithCancellation(() => TryRoutes(receiver, "connect_device", null)) : null;
             if (cancelRequested) return;
@@ -621,9 +638,9 @@ public sealed partial class MainWindow : Window
             await LoadReceiverSettings(receiver, true);
         }
         else if (Multiple.IsOn == true) await Stream(receiver, "add_streaming");
-        else if (await Ask(L($"¿Cambiar la reproducción a {receiver.Name}?", $"Switch playback to {receiver.Name}?")))
+        else if (!confirmSwitch || await Ask(L($"¿Cambiar la reproducción a {receiver.Name}?", $"Switch playback to {receiver.Name}?")))
             await Stream(receiver, "start_streaming");
-    });
+    }
 
     private async Task<bool> Ask(string title) => await new ContentDialog
     {
@@ -689,4 +706,7 @@ public sealed partial class MainWindow : Window
                 }
             });
     });
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr window);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
 }

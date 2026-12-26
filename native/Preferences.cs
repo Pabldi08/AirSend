@@ -38,6 +38,14 @@ public sealed partial class MainWindow
         DarkThemeItem.Content = L("Oscuro", "Dark");
         LanguageChoice.Header = L("Idioma", "Language");
         Updates.Content = L("Buscar actualizaciones", "Check for updates");
+        Updates.Visibility = AppInfo.IsPackaged ? Visibility.Collapsed : Visibility.Visible;
+        AboutVersion.Text = $"AirSend {AppInfo.Version}";
+        PrivacyLink.Content = L("Política de privacidad", "Privacy policy");
+        HelpLink.Content = L("Ayuda y comentarios", "Help and feedback");
+        SourceLink.Content = L("Código fuente (GPL-3.0)", "Source code (GPL-3.0)");
+        TrademarkNotice.Text = L(
+            "AirSend es un proyecto independiente, sin relación con Apple Inc. AirPlay, HomePod y Apple Home son marcas de Apple Inc.",
+            "AirSend is an independent project and is not affiliated with Apple Inc. AirPlay, HomePod and Apple Home are trademarks of Apple Inc.");
         SelectPreference(ThemeChoice, themePreference);
         SelectPreference(LanguageChoice, english ? "en" : "es");
     }

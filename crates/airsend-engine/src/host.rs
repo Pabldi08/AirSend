@@ -37,6 +37,21 @@ fn resolve_log_dir() -> Option<std::path::PathBuf> {
     }
 }
 
+/// Los logs incluyen nombre e IP de los altavoces: solo se conserva una semana.
+const LOG_FILES: usize = 7;
+
+fn open_log(
+    dir: &std::path::Path,
+) -> Result<tracing_appender::rolling::RollingFileAppender, String> {
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    tracing_appender::rolling::Builder::new()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("app.log")
+        .max_log_files(LOG_FILES)
+        .build(dir)
+        .map_err(|error| error.to_string())
+}
+
 /// Configura `tracing`: stdout siempre + archivo rotado por día si el directorio
 /// de logs es resoluble y escribible. Devuelve el `WorkerGuard` que mantiene
 /// vivo el writer non-blocking (se debe retener todo el lifetime del programa;
@@ -53,9 +68,8 @@ pub fn init_tracing() -> Option<tracing_appender::non_blocking::WorkerGuard> {
         .with_ansi(true);
 
     let (file_layer, guard) = match resolve_log_dir() {
-        Some(dir) => match std::fs::create_dir_all(&dir) {
-            Ok(()) => {
-                let appender = tracing_appender::rolling::daily(&dir, "app.log");
+        Some(dir) => match open_log(&dir) {
+            Ok(appender) => {
                 let (writer, guard) = tracing_appender::non_blocking(appender);
                 let layer = tracing_subscriber::fmt::layer()
                     .with_writer(writer)
@@ -65,7 +79,7 @@ pub fn init_tracing() -> Option<tracing_appender::non_blocking::WorkerGuard> {
                 (Some(layer), Some(guard))
             }
             Err(e) => {
-                eprintln!("→ no pude crear dir de logs {}: {e}", dir.display());
+                eprintln!("→ no pude abrir los logs en {}: {e}", dir.display());
                 (None, None)
             }
         },
@@ -80,4 +94,24 @@ pub fn init_tracing() -> Option<tracing_appender::non_blocking::WorkerGuard> {
         .ok()?;
 
     guard
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn old_logs_are_removed_and_unrelated_files_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        for day in 1..=12 {
+            std::fs::write(dir.path().join(format!("app.log.2026-01-{day:02}")), "x").unwrap();
+        }
+        std::fs::write(dir.path().join("notes.txt"), "mine").unwrap();
+        drop(super::open_log(dir.path()).unwrap());
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        let logs = names.iter().filter(|name| name.starts_with("app.log")).count();
+        assert_eq!(logs, super::LOG_FILES);
+        assert!(names.iter().any(|name| name == "notes.txt"));
+    }
 }

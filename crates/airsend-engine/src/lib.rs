@@ -409,7 +409,7 @@ async fn prepare_output(
     diagnostics: &SessionRecord,
     app: &AppHandle,
 ) -> Result<PreparedLiveStream, String> {
-    let parsed: IpAddr = ip.parse().map_err(|e| format!("IP inválida: {e}"))?;
+    let parsed: IpAddr = ip.parse().map_err(|e| format!("invalid_address: {e}"))?;
     let descriptor = resolve_descriptor(app, None, parsed, port, name)?;
     cap_core::streaming::prepare_live_stream_with_compatibility(
         descriptor,
@@ -479,7 +479,7 @@ async fn attach_output(
     )
     .await?;
     if (prepared.sample_rate(), prepared.channels()) != (active.sample_rate, active.channels) {
-        return Err("los receptores no comparten formato de audio".into());
+        return Err("receiver_format_mismatch".into());
     }
     let key = output_key(ip, port);
     let sender = prepared.sender();
@@ -522,7 +522,7 @@ async fn prepare_stream(
     use std::sync::{atomic::AtomicBool, Arc};
     cap_core::streaming::validate_latency_ms(latency_ms).map_err(|e| e.to_string())?;
     let (first_ip, first_port, first_name, first_volume) =
-        targets.first().ok_or("no hay receptores")?;
+        targets.first().ok_or("receiver_unavailable")?;
     let policy = if get_experimental_local_buffer(app.clone())? {
         LocalBufferPolicy::LowLatency
     } else {
@@ -903,7 +903,7 @@ pub async fn start_streaming(
     latency_ms: Option<u32>,
     state: &StreamingState,
 ) -> Result<StreamingInfo, String> {
-    let parsed: IpAddr = ip.parse().map_err(|e| format!("IP inválida: {e}"))?;
+    let parsed: IpAddr = ip.parse().map_err(|e| format!("invalid_address: {e}"))?;
     let port = port.unwrap_or(7000);
     let name = name.unwrap_or_else(|| format!("HomePod {parsed}"));
     let volume = volume
@@ -976,7 +976,7 @@ pub async fn add_streaming(
     if let Some(requested) = latency_ms {
         cap_core::streaming::validate_latency_ms(requested).map_err(|e| e.to_string())?;
     }
-    let parsed: IpAddr = ip.parse().map_err(|e| format!("IP inválida: {e}"))?;
+    let parsed: IpAddr = ip.parse().map_err(|e| format!("invalid_address: {e}"))?;
     let port = port.unwrap_or(7000);
     let name = name.unwrap_or_else(|| format!("HomePod {parsed}"));
     let volume = volume
@@ -1027,7 +1027,7 @@ pub async fn add_streaming(
         if requested != active.latency_ms {
             drop(slot);
             monitor_active(&app, &state, token.generation).await;
-            return Err("la latencia no coincide con la reproducción actual".to_string());
+            return Err("latency_mismatch".into());
         }
     }
     let key = output_key(&parsed.to_string(), port);
@@ -1316,7 +1316,7 @@ pub async fn connect_device(
     name: Option<String>,
     state: &ConnectionState,
 ) -> Result<ConnectionInfo, String> {
-    let parsed: IpAddr = ip.parse().map_err(|e| format!("IP inválida '{ip}': {e}"))?;
+    let parsed: IpAddr = ip.parse().map_err(|e| format!("invalid_address: {e}"))?;
     let port = port.unwrap_or(7000);
     let display_name = name.clone().unwrap_or_else(|| format!("HomePod {parsed}"));
 
@@ -1327,7 +1327,7 @@ pub async fn connect_device(
     let session = tokio::select! {
         biased;
         _ = token.cancelled() => return Err("session_cancelled".into()),
-        result = pair_homepod(descriptor) => result.map_err(|e| format!("pairing falló: {e}"))?,
+        result = pair_homepod(descriptor) => result.map_err(|e| format!("pairing: {e}"))?,
     };
     if let Some(mut previous) = slot.replace(session) {
         let _ =
@@ -1367,11 +1367,11 @@ pub async fn add_manual_device(
     state: &DiscoveryState,
 ) -> Result<Device, String> {
     let (parsed, port) =
-        parse_manual_endpoint(&ip, port).map_err(|e| format!("endpoint inválido '{ip}': {e}"))?;
+        parse_manual_endpoint(&ip, port).map_err(|e| format!("invalid_address: {e}"))?;
 
     let probe = probe_airplay(parsed, port)
         .await
-        .map_err(|e| format!("no parece un AirPlay en {parsed}:{port} — {e}"))?;
+        .map_err(|e| format!("not_airplay: {e}"))?;
 
     let mut device = manual_device(parsed, Some(port), name);
     device.server_header = probe.server_header;
@@ -1417,7 +1417,7 @@ fn capture_error(error: audio_capture::CaptureError) -> String {
             code.clone()
         }
         audio_capture::CaptureError::ProcessLoopback(_) => "process_loopback_failed".into(),
-        _ => format!("captura: {error}"),
+        _ => format!("capture: {error}"),
     }
 }
 pub fn get_audio_options(app: AppHandle) -> Result<AudioOptions, String> {

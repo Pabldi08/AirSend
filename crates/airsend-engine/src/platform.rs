@@ -78,7 +78,16 @@ pub(crate) struct Settings {
 impl Settings {
     fn open(path: PathBuf) -> std::io::Result<Self> {
         let values = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(values) => values,
+                // A damaged file must not keep the app from starting. Keep a copy of it.
+                Err(error) => {
+                    let backup = path.with_extension("json.damaged");
+                    let kept = fs::rename(&path, &backup).is_ok();
+                    tracing::warn!(%error, kept, "settings were unreadable; using defaults");
+                    Map::new()
+                }
+            },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Map::new(),
             Err(error) => return Err(error),
         };
@@ -118,5 +127,28 @@ impl Settings {
             .map_err(|error| error.to_string())?;
         *current = next;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn damaged_settings_fall_back_to_defaults_and_are_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for damaged in ["", "{\"volume\": 0.", "[1, 2]"] {
+            fs::write(&path, damaged).unwrap();
+            let settings = Settings::open(path.clone()).unwrap();
+            assert_eq!(settings.get("volume"), None);
+            assert_eq!(
+                fs::read_to_string(dir.path().join("settings.json.damaged")).unwrap(),
+                damaged
+            );
+            settings.set("volume", serde_json::json!(0.5)).unwrap();
+            let reopened = Settings::open(path.clone()).unwrap();
+            assert_eq!(reopened.get("volume"), Some(serde_json::json!(0.5)));
+        }
     }
 }

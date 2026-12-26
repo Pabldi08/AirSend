@@ -334,11 +334,6 @@ public sealed partial class MainWindow
             ConnectionHealth.Text = L($"Incidencias recientes de audio: {recent}", $"Recent audio issues: {recent}");
     }
 
-    private string DescribeSessionError(string? code) => code switch
-    {
-        "capture_interrupted" => L("Se interrumpió la captura de audio.", "Audio capture was interrupted."),
-        "feedback_failed" => L("El altavoz dejó de responder.", "The speaker stopped responding."),
-        "transport_failed" => L("Falló el envío de audio.", "Audio delivery failed."),
-        _ => L("La sesión de audio se interrumpió.", "The audio session was interrupted.")
-    };
+    private string DescribeSessionError(string? code) => SessionError(code)
+        ?? L("La sesión de audio se interrumpió.", "The audio session was interrupted.");
 }

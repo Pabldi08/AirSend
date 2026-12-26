@@ -1,12 +1,21 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 
 namespace AirSend;
 
+internal sealed record TrayItem(string Label, Action? Invoke = null, bool Enabled = true, bool Checked = false,
+    IReadOnlyList<TrayItem>? Children = null)
+{
+    internal static readonly TrayItem Separator = new("");
+}
+
 internal sealed class TrayIcon : IDisposable
 {
     private const uint Callback = 0x8001;
+    private const uint ShowMenu = 0x8002;
+    private const uint EndSession = 0x0016;
     private const uint LeftButtonUp = 0x0202;
     private const uint RightButtonUp = 0x0205;
     private const uint ContextMenu = 0x007B;
@@ -15,23 +24,21 @@ internal sealed class TrayIcon : IDisposable
     private readonly uint taskbarCreated = RegisterWindowMessage("TaskbarCreated");
     private readonly Subclass procedure;
     private readonly Action toggle;
-    private readonly Action quit;
-    private readonly Action stop;
+    private readonly Action menuRequested;
+    private readonly Action sessionEnding;
+    private IReadOnlyList<TrayItem>? pendingMenu;
     private NotifyIconData data;
 
-    internal string ShowLabel { get; set; } = "";
-    internal string QuitLabel { get; set; } = "";
-    internal string StopLabel { get; set; } = "";
-    internal bool CanStop { get; set; }
     internal bool IsAvailable { get; private set; }
 
-    internal TrayIcon(IntPtr window, string iconPath, Action toggle, Action stop, Action quit)
+    internal TrayIcon(IntPtr window, string iconPath, Action toggle, Action menuRequested, Action sessionEnding)
     {
         this.window = window;
         this.toggle = toggle;
-        this.quit = quit;
-        this.stop = stop;
-        icon = LoadImage(IntPtr.Zero, iconPath, 1, 0, 0, 0x50);
+        this.menuRequested = menuRequested;
+        this.sessionEnding = sessionEnding;
+        // SM_CXSMICON and SM_CYSMICON pick the image drawn for the notification area.
+        icon = LoadImage(IntPtr.Zero, iconPath, 1, GetSystemMetrics(49), GetSystemMetrics(50), 0x10);
         if (icon == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
         data = new NotifyIconData
         {
@@ -67,34 +74,82 @@ internal sealed class TrayIcon : IDisposable
             {
                 case LeftButtonUp: toggle(); break;
                 case RightButtonUp:
-                case ContextMenu: OpenMenu(); break;
+                case ContextMenu: menuRequested(); break;
             }
             return IntPtr.Zero;
         }
+        else if (message == ShowMenu)
+        {
+            if (pendingMenu is { } items) TrackMenu(items);
+            pendingMenu = null;
+            return IntPtr.Zero;
+        }
+        else if (message == EndSession && wParam != UIntPtr.Zero) sessionEnding();
         return DefSubclassProc(hwnd, message, wParam, lParam);
     }
 
-    private void OpenMenu()
+    /// <summary>Opens the menu from the window procedure, because it runs its own message loop.</summary>
+    internal void OpenMenu(IReadOnlyList<TrayItem> items)
+    {
+        if (pendingMenu is not null) return;
+        pendingMenu = items;
+        if (!PostMessage(window, ShowMenu, UIntPtr.Zero, IntPtr.Zero)) pendingMenu = null;
+    }
+
+    internal void SetTip(string tip)
+    {
+        tip = tip.Length > 127 ? tip[..127] : tip;
+        if (tip == data.Tip) return;
+        data.Tip = tip;
+        if (IsAvailable) Shell_NotifyIcon(1, ref data);
+    }
+
+    internal void Notify(string title, string message)
+    {
+        if (!IsAvailable) return;
+        var notification = data;
+        notification.Flags = 0x10;
+        notification.InfoTitle = title.Length > 63 ? title[..63] : title;
+        notification.Info = message.Length > 255 ? message[..255] : message;
+        Shell_NotifyIcon(1, ref notification);
+    }
+
+    private static IntPtr CreateMenu(IReadOnlyList<TrayItem> items, List<Action?> actions)
     {
         var menu = CreatePopupMenu();
+        if (menu == IntPtr.Zero) return menu;
+        foreach (var item in items)
+        {
+            if (item == TrayItem.Separator) { AppendMenu(menu, 0x800, 0, null); continue; }
+            // Windows reads a single ampersand as a keyboard shortcut.
+            var label = item.Label.Replace("&", "&&");
+            var flags = (item.Enabled ? 0u : 1u) | (item.Checked ? 8u : 0u);
+            if (item.Children is not null)
+            {
+                AppendMenu(menu, flags | 0x10, (nuint)CreateMenu(item.Children, actions), label);
+                continue;
+            }
+            actions.Add(item.Invoke);
+            AppendMenu(menu, flags, (nuint)actions.Count, label);
+        }
+        return menu;
+    }
+
+    private void TrackMenu(IReadOnlyList<TrayItem> items)
+    {
+        var actions = new List<Action?>();
+        var menu = CreateMenu(items, actions);
         if (menu == IntPtr.Zero) return;
         uint selected;
         try
         {
-            AppendMenu(menu, 0, 1, ShowLabel);
-            AppendMenu(menu, 0x800, 0, null);
-            AppendMenu(menu, CanStop ? 0u : 1u, 3, StopLabel);
-            AppendMenu(menu, 0x800, 0, null);
-            AppendMenu(menu, 0, 2, QuitLabel);
             GetCursorPos(out var point);
             SetForegroundWindow(window);
             selected = TrackPopupMenu(menu, 0x102, point.X, point.Y, 0, window, IntPtr.Zero);
             PostMessage(window, 0, UIntPtr.Zero, IntPtr.Zero);
         }
         finally { DestroyMenu(menu); }
-        if (selected == 1) toggle();
-        if (selected == 2) quit();
-        if (selected == 3) stop();
+        if (selected != 0) actions[(int)selected - 1]?.Invoke();
     }
 
     public void Dispose()
@@ -133,6 +188,7 @@ internal sealed class TrayIcon : IDisposable
     [DllImport("comctl32.dll")] private static extern IntPtr DefSubclassProc(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern bool Shell_NotifyIcon(uint action, ref NotifyIconData data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr LoadImage(IntPtr instance, string name, uint type, int width, int height, uint flags);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr icon);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterWindowMessage(string name);
     [DllImport("user32.dll")] private static extern IntPtr CreatePopupMenu();
