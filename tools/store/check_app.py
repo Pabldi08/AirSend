@@ -22,9 +22,9 @@ SETTINGS = pathlib.Path(os.environ["APPDATA"], "com.pablodiaz.conexionairplay", 
 PRIVATE = pathlib.Path(os.environ["LOCALAPPDATA"], "Packages", FAMILY, "LocalCache", "Roaming", *SETTINGS.parts[-2:])
 SIZE = (1600, 940)
 TEXT = {
-    "en": {"empty": "No AirPlay speakers found", "speaker": "Living room", "audio": "Audio",
+    "en": {"empty": "No AirPlay speakers found", "speakers_found": {"Living room", "Bedroom", "Kitchen"}, "audio": "Audio",
            "diagnostics": "Diagnostics", "settings": "Settings", "speakers": "Speakers"},
-    "es": {"empty": "No se han encontrado altavoces AirPlay", "speaker": "Salón", "audio": "Audio",
+    "es": {"empty": "No se han encontrado altavoces AirPlay", "speakers_found": {"Salón", "Dormitorio", "Cocina"}, "audio": "Audio",
            "diagnostics": "Diagnóstico", "settings": "Ajustes", "speakers": "Altavoces"},
 }
 user32 = ctypes.windll.user32
@@ -121,7 +121,7 @@ def check_language(language):
 
     speakers = subprocess.Popen([sys.executable, str(pathlib.Path(__file__).with_name("fake_speakers.py")), language])
     try:
-        wait(f"{language}: speakers appear", lambda: text["speaker"] in texts())
+        wait(f"{language}: speakers appear", lambda: text["speakers_found"] <= set(texts()))
         time.sleep(2)
         capture(f"{language}-1-speakers")
         open_page(text["audio"])

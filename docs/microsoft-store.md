@@ -9,8 +9,8 @@ La certificación tarda **hasta 3 días laborables**. Puedes enviar la solicitud
 1. Entra en <https://storedeveloper.microsoft.com> y pulsa **Get started for free**. Empieza siempre desde esa dirección: otras entradas llevan al registro antiguo, que era de pago.
 2. Elige **Individual developer** e inicia sesión con una cuenta personal de Microsoft.
 3. Verifica tu identidad con un documento oficial y un selfie desde el móvil.
-4. Elige el nombre de editor. Es el que verá todo el mundo en la Store.
-5. Espera unos minutos y abre Partner Center en <https://aka.ms/submitwindowsapp>.
+4. Completa tu perfil. El nombre de editor es el que verá todo el mundo en la Store.
+5. Pulsa **Go to Partner Center dashboard**. Si no aparece **Apps & Games**, espera unos 5 minutos y abre <https://aka.ms/submitwindowsapp>.
 
 La cuenta individual es para quien publica sin relación con un negocio o profesión, y no se puede convertir después en cuenta de empresa. Ayuda con el registro: storesupport@service.microsoft.com.
 
@@ -73,7 +73,7 @@ Elige la categoría de utilidad y contesta con sinceridad. AirSend no tiene viol
 
 ### Packages
 
-Sube el `.msix` del paso 3. Deja marcada solo la familia **Windows 10/11 Desktop**.
+Sube el `.msix` del paso 3. Comprueba que queda marcada la familia **Windows 10/11 Desktop**.
 
 ### Store listings
 

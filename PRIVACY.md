@@ -20,7 +20,7 @@ AirSend shares this information with nobody except the speakers you choose, whic
 
 ## Delete your data
 
-Uninstalling the Microsoft Store version deletes the settings and logs it created. With the version downloaded from GitHub, delete the folders `%APPDATA%\com.pablodiaz.conexionairplay` and `%APPDATA%\ConexionAirPlay` after uninstalling.
+Uninstalling the Microsoft Store version deletes the settings and logs it created. If you have ever used the version downloaded from GitHub, also delete the folders `%APPDATA%\com.pablodiaz.conexionairplay` and `%APPDATA%\ConexionAirPlay` after uninstalling, because both versions use the settings already there.
 
 ## Links and Microsoft Store
 
@@ -54,7 +54,7 @@ AirSend no comparte esta información con nadie, salvo con los altavoces que eli
 
 ## Borrar tus datos
 
-Al desinstalar la versión de Microsoft Store se borran los ajustes y registros que creó. Con la versión descargada de GitHub, borra las carpetas `%APPDATA%\com.pablodiaz.conexionairplay` y `%APPDATA%\ConexionAirPlay` después de desinstalar.
+Al desinstalar la versión de Microsoft Store se borran los ajustes y registros que creó. Si alguna vez usaste la versión descargada de GitHub, borra también las carpetas `%APPDATA%\com.pablodiaz.conexionairplay` y `%APPDATA%\ConexionAirPlay` después de desinstalar, porque ambas versiones usan los ajustes que ya están ahí.
 
 ## Enlaces y Microsoft Store
 

@@ -33,8 +33,8 @@ public sealed partial class MainWindow
             TrayItem.Separator,
             new TrayItem(L("Altavoces", "Speakers"), Children: speakers.Length != 0 ? speakers
                 : new[] { new TrayItem(L("No se han encontrado altavoces", "No speakers found"), Enabled: false) }),
-            new TrayItem($"{L("Volumen", "Volume")} · {volume} %", Enabled: !busy && output is not null,
-                Children: TrayVolumes.Select(value => new TrayItem($"{value} %", () => Volume.Value = value, Checked: value == volume)).ToArray()),
+            new TrayItem($"{L("Volumen", "Volume")} · {volume}%", Enabled: !busy && output is not null,
+                Children: TrayVolumes.Select(value => new TrayItem($"{value}%", () => Volume.Value = value, Checked: value == volume)).ToArray()),
             new TrayItem(canStop ? L("Parar reproducción", "Stop playback") : L("Enviar audio del PC", "Send PC audio"),
                 () => OnPlay(this, new()), !busy && (canStop || output is not null)),
             TrayItem.Separator,
