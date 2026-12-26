@@ -97,6 +97,18 @@ jobs:
       - name: Install, open, capture and uninstall
         shell: pwsh
         run: tools/store/test.ps1 -Package (Get-ChildItem target/package -Filter *.msix).FullName
+      - name: TEMPORARY print screenshots
+        if: ${{ !cancelled() }}
+        shell: python
+        run: |
+          import base64, io, pathlib
+          from PIL import Image
+          for path in sorted(pathlib.Path('target/store-check').glob('*.png')):
+              data = io.BytesIO()
+              Image.open(path).convert('RGB').save(data, 'WEBP', quality=70)
+              text = base64.b64encode(data.getvalue()).decode()
+              for index in range(0, len(text), 8000):
+                  print(f'@@{path.name}@{text[index:index + 8000]}')
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
