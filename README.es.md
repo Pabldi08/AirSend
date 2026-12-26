@@ -24,7 +24,7 @@
 | Reproducción sincronizada | Usa una pareja estéreo o dos HomePods compatibles con un reloj PTP compartido. |
 | Controles de reproducción | Ajusta el volumen y solicita al altavoz un búfer de **100 a 3000 ms**. El retraso audible también depende del receptor y la red. |
 | Silencio local y espera | Silencia la reproducción local cuando sea compatible. Puedes liberar el altavoz tras un periodo de silencio y reanudar cuando quieras. |
-| Bandeja del sistema | Cierra la ventana para seguir escuchando, vuelve a abrirla desde la bandeja o detén la reproducción desde su menú. |
+| Bandeja del sistema | Cierra la ventana para seguir escuchando. El menú de la bandeja elige altavoces, cambia el volumen e inicia o detiene la reproducción. |
 | Diagnóstico | Consulta incidencias y retransmisiones, marca la distorsión audible y exporta un informe sin nombres de altavoces, direcciones de red ni credenciales. |
 
 La app de Windows usa **WinUI 3**, un motor en **Rust** y captura mediante **WASAPI**. Consulta la [guía de Windows](native/README.md) para compilar y probar con hardware.
@@ -50,6 +50,10 @@ Los guiones indican funciones sin verificar para esta comparativa. Fuentes de re
 
 Consulta las notas para mantenedores en [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Privacidad
+
+AirSend no tiene cuentas, anuncios ni analítica. Consulta la [política de privacidad](PRIVACY.md).
+
 ## Licencia
 
 AirSend es software libre publicado bajo la
@@ -63,6 +67,10 @@ El proyecto incorpora y modifica código de
 [`lmcgartland/airplay2-rs`](https://github.com/lmcgartland/airplay2-rs),
 que también está publicado bajo GPL-3.0-or-later. Consulta el archivo
 `LICENSE` para conocer los términos completos.
+
+## Marcas
+
+AirSend es un proyecto independiente, sin relación con Apple Inc. AirPlay, HomePod y Apple Home son marcas de Apple Inc.
 
 ## Apoya el proyecto
 

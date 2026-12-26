@@ -2,8 +2,9 @@
 
 ## Publishing a release
 
-1. Bump the version in `src-tauri/tauri.conf.json` (`version`) and in
-   `Cargo.toml` (`workspace.package.version`).
+1. Bump the version in `src-tauri/tauri.conf.json` (`version`), in
+   `Cargo.toml` (`workspace.package.version`, then update `Cargo.lock`) and in
+   `native/AirSend.csproj` (`Version`).
 2. Commit and tag:
 
    ```sh
@@ -18,6 +19,13 @@
    (`gh release edit vX.Y.Z --draft=false --latest`). Users install new
    versions by downloading and running the installer; the application does
    not check for or install updates automatically.
+
+## Publishing to the Microsoft Store
+
+The steps, the listing text and the answers for certification are in
+[docs/microsoft-store.md](docs/microsoft-store.md) (Spanish). The **Native Windows**
+workflow builds the MSIX package. It also installs it, opens it, takes the
+screenshots and runs the Windows App Certification Kit.
 
 ## Notes for maintainers
 

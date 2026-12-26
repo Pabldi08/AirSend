@@ -23,6 +23,15 @@ incluya el runtime de .NET, usa:
 dotnet publish native/AirSend.csproj -c Release -p:Platform=x64 --self-contained true -o target/native-publish
 ```
 
+Para crear el paquete MSIX de Microsoft Store, usa:
+
+```powershell
+tools/store/build.ps1
+```
+
+Sin parámetros lleva una identidad de prueba. La [guía de la Store](../docs/microsoft-store.md)
+explica cómo usar la identidad de Partner Center.
+
 Cierra la edición anterior antes de probar la nativa. Ambas leen el mismo
 `settings.json` de AirSend en `%APPDATA%`. WinUI selecciona el último
 receptor guardado al arrancar. El envío empieza al pulsar **Enviar audio del PC**.

@@ -24,7 +24,7 @@
 | Synchronized playback | Use a HomePod stereo pair or two compatible HomePods with a shared PTP clock. |
 | Playback controls | Adjust volume and the requested receiver buffer from **100 to 3,000 ms**. The audible delay also depends on the receiver and network. |
 | Local mute and standby | Mute local playback where supported. Optionally release the speaker after sustained silence and resume when you choose. |
-| System tray | Close the window to keep listening, reopen it from the tray, or stop playback from the tray menu. |
+| System tray | Close the window to keep listening. The tray menu chooses speakers, changes the volume, and starts or stops playback. |
 | Diagnostics | Review audio issues and retransmissions, mark audible distortion and export a report without speaker names, network addresses or credentials. |
 
 The Windows app uses **WinUI 3**, a **Rust** engine and **WASAPI** capture. For build instructions and hardware checks, see the [Windows developer guide](native/README.md).
@@ -50,6 +50,10 @@ The dashes indicate features that were not verified for this comparison. Sources
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for maintainer notes.
 
+## Privacy
+
+AirSend has no accounts, ads or analytics. Read the [privacy policy](PRIVACY.md).
+
 ## License
 
 AirSend is free software licensed under the
@@ -63,6 +67,10 @@ The project incorporates and modifies code from
 [`lmcgartland/airplay2-rs`](https://github.com/lmcgartland/airplay2-rs),
 which is also licensed under GPL-3.0-or-later. See the `LICENSE` file for
 the complete terms.
+
+## Trademarks
+
+AirSend is an independent project and is not affiliated with Apple Inc. AirPlay, HomePod and Apple Home are trademarks of Apple Inc.
 
 ## Support the project
 

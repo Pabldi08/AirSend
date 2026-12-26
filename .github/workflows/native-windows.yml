@@ -81,16 +81,45 @@ jobs:
           name: ${{ inputs.identity_name && 'AirSend-Store-upload-to-Partner-Center' || 'AirSend-Store-test-build-do-not-upload' }}
           path: ${{ steps.build.outputs.package }}
           if-no-files-found: error
-      - name: Install and check the package
+
+  store-check:
+    name: Install and open the Store package
+    needs: store
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: AirSend-Store-*
+          path: target/package
+          merge-multiple: true
+      - name: Install, open, capture and uninstall
         shell: pwsh
-        run: tools/store/test.ps1 -Package "${{ steps.build.outputs.package }}"
-      - name: Windows App Certification Kit
-        if: ${{ !cancelled() && steps.build.outputs.package }}
-        continue-on-error: true
-        shell: pwsh
-        run: tools/store/certify.ps1 -Package "${{ steps.build.outputs.package }}"
+        run: tools/store/test.ps1 -Package (Get-ChildItem target/package -Filter *.msix).FullName
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: AirSend-Store-screenshots-and-reports
+          name: AirSend-Store-screenshots
+          path: target/store-check
+
+  store-certification:
+    name: Windows App Certification Kit
+    needs: store
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: AirSend-Store-*
+          path: target/package
+          merge-multiple: true
+      - name: Run the certification tests
+        shell: pwsh
+        run: tools/store/certify.ps1 -Package (Get-ChildItem target/package -Filter *.msix).FullName
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: AirSend-Store-certification-report
           path: target/store-check

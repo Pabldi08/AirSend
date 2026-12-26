@@ -11,11 +11,8 @@ $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot/../.."
 $destination = Join-Path $root $Output
 New-Item $destination -ItemType Directory -Force | Out-Null
-$sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+$copy = & "$PSScriptRoot/sign.ps1" -Package $Package
 
-# The package itself stays unsigned, because the Store signs it.
-$copy = Join-Path $env:RUNNER_TEMP 'AirSend-test-signed.msix'
-Copy-Item $Package $copy
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::OpenRead($copy)
 $reader = [IO.StreamReader]::new($zip.GetEntry('AppxManifest.xml').Open())
@@ -25,15 +22,6 @@ $zip.Dispose()
 $identity = $manifest.Package.Identity
 "Package: $($identity.Name) $($identity.Version) $($identity.ProcessorArchitecture)"
 $manifest.Save((Join-Path $destination 'AppxManifest.xml'))
-
-$certificate = New-SelfSignedCertificate -Type Custom -KeyUsage DigitalSignature -Subject $identity.Publisher `
-    -CertStoreLocation 'Cert:\CurrentUser\My' -FriendlyName 'AirSend test' `
-    -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
-$exported = Join-Path $env:RUNNER_TEMP 'airsend-test.cer'
-Export-Certificate $certificate -FilePath $exported | Out-Null
-Import-Certificate $exported -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
-& $sdk.FullName sign /fd SHA256 /sha1 $certificate.Thumbprint $copy
-if ($LASTEXITCODE) { throw 'The test copy could not be signed.' }
 
 Add-AppxPackage $copy
 $installed = Get-AppxPackage $identity.Name
