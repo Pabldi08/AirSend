@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::Duration;
 use crate::{Clock, ClockOffset, TimingProtocol};
+use crate::ptp_dispatch::PtpRegistration;
 
 /// PTP event port (IEEE 1588).
 pub const PTP_EVENT_PORT: u16 = 319;
@@ -1381,32 +1382,13 @@ pub async fn run_bmca_yield_flow(
     offset_tx: tokio::sync::watch::Sender<ClockOffset>,
     clock_id_tx: tokio::sync::oneshot::Sender<[u8; 8]>,
 ) -> Result<()> {
-    use tokio::net::UdpSocket;
-
-    // Bind to PTP ports (privileged, fall back to ephemeral)
-    let event_socket = match UdpSocket::bind(("0.0.0.0", PTP_EVENT_PORT)).await {
-        Ok(s) => {
-            tracing::info!("BMCA: bound to event port {}", PTP_EVENT_PORT);
-            s
-        }
-        Err(_) => {
-            let s = UdpSocket::bind("0.0.0.0:0").await?;
-            tracing::warn!("BMCA: using ephemeral event port {}", s.local_addr()?.port());
-            s
-        }
-    };
-
-    let general_socket = match UdpSocket::bind(("0.0.0.0", PTP_GENERAL_PORT)).await {
-        Ok(s) => {
-            tracing::info!("BMCA: bound to general port {}", PTP_GENERAL_PORT);
-            s
-        }
-        Err(_) => {
-            let s = UdpSocket::bind("0.0.0.0:0").await?;
-            tracing::warn!("BMCA: using ephemeral general port {}", s.local_addr()?.port());
-            s
-        }
-    };
+    // Share the process-wide 319/320 sockets instead of binding per session:
+    // a second concurrent session would otherwise fail to bind and fall back
+    // to an ephemeral port, which receivers reject (source port must be
+    // 319/320) and whose replies are lost.
+    let (registration, mut channels) = PtpRegistration::open(&[master_ip]).await?;
+    let event_socket = registration.event_socket().clone();
+    let general_socket = registration.general_socket().clone();
 
     let event_dest = std::net::SocketAddr::new(master_ip, PTP_EVENT_PORT);
     let general_dest = std::net::SocketAddr::new(master_ip, PTP_GENERAL_PORT);
@@ -1441,8 +1423,6 @@ pub async fn run_bmca_yield_flow(
     // Other PTP peers (secondary HomePods) may share ports 319/320.
     let mut remote_clock_id = [0u8; 8];
     let mut remote_priority1: u8 = 255;
-    let mut general_buf = [0u8; 256];
-    let mut event_buf = [0u8; 256];
     let bmca_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
 
     loop {
@@ -1451,33 +1431,40 @@ pub async fn run_bmca_yield_flow(
                 tracing::warn!("BMCA: Timeout waiting for remote Announce, proceeding as slave anyway");
                 break;
             }
-            result = general_socket.recv_from(&mut general_buf) => {
-                if let Ok((len, src)) = result {
-                    if src.ip() != master_ip {
-                        tracing::debug!("BMCA: Ignoring PTP general from {} (not master {})", src.ip(), master_ip);
-                        continue;
-                    }
-                    if let Ok(header) = PtpHeader::parse(&general_buf[..len]) {
-                        if header.message_type == PtpMessageType::Announce && len >= 61 {
-                            remote_priority1 = general_buf[47];
-                            remote_clock_id.copy_from_slice(&general_buf[53..61]);
-                            tracing::info!("BMCA: Received Announce from {}: priority1={}, clock_id={:02x?}",
-                                src.ip(), remote_priority1, remote_clock_id);
-                            break;
-                        }
+            packet = channels.general_rx.recv() => {
+                let Some(packet) = packet else {
+                    tracing::warn!("BMCA: shared PTP dispatcher closed during negotiation");
+                    break;
+                };
+                let src = packet.src;
+                let data = packet.data;
+                if src.ip() != master_ip {
+                    tracing::debug!("BMCA: Ignoring PTP general from {} (not master {})", src.ip(), master_ip);
+                    continue;
+                }
+                if let Ok(header) = PtpHeader::parse(&data) {
+                    if header.message_type == PtpMessageType::Announce && data.len() >= 61 {
+                        remote_priority1 = data[47];
+                        remote_clock_id.copy_from_slice(&data[53..61]);
+                        tracing::info!("BMCA: Received Announce from {}: priority1={}, clock_id={:02x?}",
+                            src.ip(), remote_priority1, remote_clock_id);
+                        break;
                     }
                 }
             }
             // Also drain event port during BMCA phase
-            result = event_socket.recv_from(&mut event_buf) => {
-                if let Ok((len, src)) = result {
-                    if src.ip() != master_ip {
-                        tracing::debug!("BMCA: Ignoring PTP event from {} (not master {})", src.ip(), master_ip);
-                        continue;
-                    }
-                    if let Ok(header) = PtpHeader::parse(&event_buf[..len]) {
-                        tracing::debug!("BMCA: Received {:?} on event port during negotiation from {}", header.message_type, src.ip());
-                    }
+            packet = channels.event_rx.recv() => {
+                let Some(packet) = packet else {
+                    tracing::warn!("BMCA: shared PTP dispatcher closed during negotiation");
+                    break;
+                };
+                let src = packet.src;
+                if src.ip() != master_ip {
+                    tracing::debug!("BMCA: Ignoring PTP event from {} (not master {})", src.ip(), master_ip);
+                    continue;
+                }
+                if let Ok(header) = PtpHeader::parse(&packet.data) {
+                    tracing::debug!("BMCA: Received {:?} on event port during negotiation from {}", header.message_type, src.ip());
                 }
             }
         }
@@ -1509,61 +1496,68 @@ pub async fn run_bmca_yield_flow(
 
     loop {
         tokio::select! {
-            result = event_socket.recv_from(&mut event_buf) => {
-                if let Ok((len, src)) = result {
-                    if src.ip() != master_ip {
-                        tracing::trace!("BMCA slave: Ignoring event from {} (not master {})", src.ip(), master_ip);
-                        continue;
-                    }
-                    if let Ok(header) = PtpHeader::parse(&event_buf[..len]) {
-                        if header.message_type == PtpMessageType::Sync {
-                            filter.sync(crate::bmca_clock::Peer {port: header.source_port_identity, domain: header.domain_number}, header.sequence_id, PtpTimestamp::now().to_nanos());
-                            tracing::trace!("BMCA slave: Received Sync from {} (seq={})", src.ip(), header.sequence_id);
-                        }
+            packet = channels.event_rx.recv() => {
+                let Some(packet) = packet else {
+                    tracing::warn!("BMCA slave: shared PTP dispatcher closed");
+                    break Ok(());
+                };
+                let src = packet.src;
+                if src.ip() != master_ip {
+                    tracing::trace!("BMCA slave: Ignoring event from {} (not master {})", src.ip(), master_ip);
+                    continue;
+                }
+                if let Ok(header) = PtpHeader::parse(&packet.data) {
+                    if header.message_type == PtpMessageType::Sync {
+                        filter.sync(crate::bmca_clock::Peer {port: header.source_port_identity, domain: header.domain_number}, header.sequence_id, PtpTimestamp::now().to_nanos());
+                        tracing::trace!("BMCA slave: Received Sync from {} (seq={})", src.ip(), header.sequence_id);
                     }
                 }
             }
-            result = general_socket.recv_from(&mut general_buf) => {
-                if let Ok((len, src)) = result {
-                    if src.ip() != master_ip {
-                        tracing::trace!("BMCA slave: Ignoring general from {} (not master {})", src.ip(), master_ip);
-                        continue;
-                    }
-                    let Ok(header) = PtpHeader::parse(&general_buf[..len]) else { continue };
-                    let peer = crate::bmca_clock::Peer {port: header.source_port_identity, domain: header.domain_number};
-                    if header.message_type == PtpMessageType::DelayResp && len >= 54 {
-                        if let Ok(t4) = PtpTimestamp::parse(&general_buf[34..44]) {
-                            let requester: [u8;10] = general_buf[44..54].try_into().unwrap();
-                            if let Some(offset) = filter.response(peer, header.sequence_id, requester, t4.to_nanos(), std::time::Instant::now()) {
-                                tracing::info!(offset_ns=offset.offset_ns, "BMCA validated two-way clock offset");
-                                let _ = offset_tx.send(offset);
-                            }
+            packet = channels.general_rx.recv() => {
+                let Some(packet) = packet else {
+                    tracing::warn!("BMCA slave: shared PTP dispatcher closed");
+                    break Ok(());
+                };
+                let src = packet.src;
+                if src.ip() != master_ip {
+                    tracing::trace!("BMCA slave: Ignoring general from {} (not master {})", src.ip(), master_ip);
+                    continue;
+                }
+                let data = &packet.data;
+                let Ok(header) = PtpHeader::parse(data) else { continue };
+                let peer = crate::bmca_clock::Peer {port: header.source_port_identity, domain: header.domain_number};
+                if header.message_type == PtpMessageType::DelayResp && data.len() >= 54 {
+                    if let Ok(t4) = PtpTimestamp::parse(&data[34..44]) {
+                        let requester: [u8;10] = data[44..54].try_into().unwrap();
+                        if let Some(offset) = filter.response(peer, header.sequence_id, requester, t4.to_nanos(), std::time::Instant::now()) {
+                            tracing::info!(offset_ns=offset.offset_ns, "BMCA validated two-way clock offset");
+                            let _ = offset_tx.send(offset);
                         }
-                        continue;
                     }
-                    if header.message_type == PtpMessageType::FollowUp && len >= 44 {
-                        if let Ok(ts) = PtpTimestamp::parse(&general_buf[34..44]) {
-                            let Some(pair) = filter.follow_up(peer, header.sequence_id, ts.to_nanos()) else { continue };
-                            if let Some(offset) = filter.one_way(pair, std::time::Instant::now()) {
-                                tracing::info!(offset_ns=offset.offset_ns, observed_jitter_ns=offset.error_ns, "BMCA one-way clock offset");
-                                let _ = offset_tx.send(offset);
-                            }
-                            delay_req_seq = delay_req_seq.wrapping_add(1);
-                            let mut delay_header = PtpHeader::new(PtpMessageType::DelayReq, delay_req_seq);
-                            let mut requester = [0u8;10];
-                            requester[..8].copy_from_slice(&clock_identity);
-                            requester[8..].copy_from_slice(&1u16.to_be_bytes());
-                            delay_header.source_port_identity = requester;
-                            delay_header.domain_number = header.domain_number;
-                            let t3 = PtpTimestamp::now();
-                            let mut packet = [0u8;44];
-                            packet[..34].copy_from_slice(&delay_header.serialize());
-                            packet[34..].copy_from_slice(&t3.serialize());
-                            if let Err(e) = event_socket.send_to(&packet, event_dest).await {
-                                tracing::warn!("BMCA Delay_Req failed: {}",e);
-                            } else {
-                                filter.request(pair, delay_req_seq, requester, t3.to_nanos(), std::time::Instant::now());
-                            }
+                    continue;
+                }
+                if header.message_type == PtpMessageType::FollowUp && data.len() >= 44 {
+                    if let Ok(ts) = PtpTimestamp::parse(&data[34..44]) {
+                        let Some(pair) = filter.follow_up(peer, header.sequence_id, ts.to_nanos()) else { continue };
+                        if let Some(offset) = filter.one_way(pair, std::time::Instant::now()) {
+                            tracing::info!(offset_ns=offset.offset_ns, observed_jitter_ns=offset.error_ns, "BMCA one-way clock offset");
+                            let _ = offset_tx.send(offset);
+                        }
+                        delay_req_seq = delay_req_seq.wrapping_add(1);
+                        let mut delay_header = PtpHeader::new(PtpMessageType::DelayReq, delay_req_seq);
+                        let mut requester = [0u8;10];
+                        requester[..8].copy_from_slice(&clock_identity);
+                        requester[8..].copy_from_slice(&1u16.to_be_bytes());
+                        delay_header.source_port_identity = requester;
+                        delay_header.domain_number = header.domain_number;
+                        let t3 = PtpTimestamp::now();
+                        let mut packet = [0u8;44];
+                        packet[..34].copy_from_slice(&delay_header.serialize());
+                        packet[34..].copy_from_slice(&t3.serialize());
+                        if let Err(e) = event_socket.send_to(&packet, event_dest).await {
+                            tracing::warn!("BMCA Delay_Req failed: {}",e);
+                        } else {
+                            filter.request(pair, delay_req_seq, requester, t3.to_nanos(), std::time::Instant::now());
                         }
                     }
                 }
@@ -1586,32 +1580,10 @@ pub async fn run_ptp_group_master_flow(
     priority1: u8,
     clock_id_tx: tokio::sync::oneshot::Sender<[u8; 8]>,
 ) -> Result<()> {
-    use tokio::net::UdpSocket;
-
-    // Bind to PTP ports (privileged)
-    let event_socket = match UdpSocket::bind(("0.0.0.0", PTP_EVENT_PORT)).await {
-        Ok(s) => {
-            tracing::info!("PTP master: bound to event port {}", PTP_EVENT_PORT);
-            s
-        }
-        Err(_) => {
-            let s = UdpSocket::bind("0.0.0.0:0").await?;
-            tracing::warn!("PTP master: using ephemeral event port {}", s.local_addr()?.port());
-            s
-        }
-    };
-
-    let general_socket = match UdpSocket::bind(("0.0.0.0", PTP_GENERAL_PORT)).await {
-        Ok(s) => {
-            tracing::info!("PTP master: bound to general port {}", PTP_GENERAL_PORT);
-            s
-        }
-        Err(_) => {
-            let s = UdpSocket::bind("0.0.0.0:0").await?;
-            tracing::warn!("PTP master: using ephemeral general port {}", s.local_addr()?.port());
-            s
-        }
-    };
+    // Share the process-wide 319/320 sockets with every other PTP flow.
+    let (registration, mut channels) = PtpRegistration::open(&peer_ips).await?;
+    let event_socket = registration.event_socket().clone();
+    let general_socket = registration.general_socket().clone();
 
     // Build destination addresses for all peers
     let event_dests: Vec<std::net::SocketAddr> = peer_ips.iter()
@@ -1653,8 +1625,6 @@ pub async fn run_ptp_group_master_flow(
     }
 
     // Phase 2: Wait for Announces from peers, then verify we win BMCA
-    let mut event_buf = [0u8; 256];
-    let mut general_buf = [0u8; 256];
     let bmca_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
     let mut peers_heard = 0usize;
 
@@ -1668,29 +1638,35 @@ pub async fn run_ptp_group_master_flow(
                     peers_heard, peer_ips.len());
                 break;
             }
-            result = general_socket.recv_from(&mut general_buf) => {
-                if let Ok((len, src)) = result {
-                    if let Ok(header) = PtpHeader::parse(&general_buf[..len]) {
-                        if header.message_type == PtpMessageType::Announce && len >= 61 {
-                            let remote_priority1 = general_buf[47];
-                            tracing::info!("PTP master: Peer {} Announce pri1={} (ours={})",
-                                src.ip(), remote_priority1, priority1);
-                            if priority1 < remote_priority1 {
-                                tracing::info!("PTP master: We win BMCA against {}", src.ip());
-                            } else {
-                                tracing::warn!("PTP master: Peer {} has equal/better priority ({}), continuing as master anyway",
-                                    src.ip(), remote_priority1);
-                            }
-                            peers_heard += 1;
+            packet = channels.general_rx.recv() => {
+                let Some(packet) = packet else {
+                    tracing::warn!("PTP master: shared PTP dispatcher closed during BMCA");
+                    break;
+                };
+                let src = packet.src;
+                let data = packet.data;
+                if let Ok(header) = PtpHeader::parse(&data) {
+                    if header.message_type == PtpMessageType::Announce && data.len() >= 61 {
+                        let remote_priority1 = data[47];
+                        tracing::info!("PTP master: Peer {} Announce pri1={} (ours={})",
+                            src.ip(), remote_priority1, priority1);
+                        if priority1 < remote_priority1 {
+                            tracing::info!("PTP master: We win BMCA against {}", src.ip());
+                        } else {
+                            tracing::warn!("PTP master: Peer {} has equal/better priority ({}), continuing as master anyway",
+                                src.ip(), remote_priority1);
                         }
+                        peers_heard += 1;
                     }
                 }
             }
-            result = event_socket.recv_from(&mut event_buf) => {
-                if let Ok((len, _src)) = result {
-                    if let Ok(header) = PtpHeader::parse(&event_buf[..len]) {
-                        tracing::debug!("PTP master: Received {:?} on event port during BMCA", header.message_type);
-                    }
+            packet = channels.event_rx.recv() => {
+                let Some(packet) = packet else {
+                    tracing::warn!("PTP master: shared PTP dispatcher closed during BMCA");
+                    break;
+                };
+                if let Ok(header) = PtpHeader::parse(&packet.data) {
+                    tracing::debug!("PTP master: Received {:?} on event port during BMCA", header.message_type);
                 }
             }
         }
@@ -1732,39 +1708,44 @@ pub async fn run_ptp_group_master_flow(
                 _ = tokio::time::sleep_until(deadline) => {
                     break;
                 }
-                result = event_socket.recv_from(&mut event_buf) => {
-                    if let Ok((len, src)) = result {
-                        if let Ok(header) = PtpHeader::parse(&event_buf[..len]) {
-                            if header.message_type == PtpMessageType::DelayReq {
-                                let recv_time = PtpTimestamp::now();
-                                tracing::trace!("PTP master: Delay_Req from {} (seq={})", src, header.sequence_id);
+                packet = channels.event_rx.recv() => {
+                    let Some(packet) = packet else {
+                        tracing::warn!("PTP master: shared PTP dispatcher closed");
+                        break;
+                    };
+                    let src = packet.src;
+                    if let Ok(header) = PtpHeader::parse(&packet.data) {
+                        if header.message_type == PtpMessageType::DelayReq {
+                            let recv_time = PtpTimestamp::now();
+                            tracing::trace!("PTP master: Delay_Req from {} (seq={})", src, header.sequence_id);
 
-                                // Send Delay_Resp back
-                                let mut source_port_identity = [0u8; 10];
-                                source_port_identity[..8].copy_from_slice(&clock_identity);
-                                source_port_identity[8..10].copy_from_slice(&1u16.to_be_bytes());
+                            // Send Delay_Resp back
+                            let mut source_port_identity = [0u8; 10];
+                            source_port_identity[..8].copy_from_slice(&clock_identity);
+                            source_port_identity[8..10].copy_from_slice(&1u16.to_be_bytes());
 
-                                let mut resp_header = PtpHeader::new(PtpMessageType::DelayResp, header.sequence_id);
-                                resp_header.source_port_identity = source_port_identity;
-                                resp_header.message_length = 54;
+                            let mut resp_header = PtpHeader::new(PtpMessageType::DelayResp, header.sequence_id);
+                            resp_header.source_port_identity = source_port_identity;
+                            resp_header.message_length = 54;
 
-                                let mut resp_packet = [0u8; 54];
-                                resp_packet[..34].copy_from_slice(&resp_header.serialize());
-                                resp_packet[34..44].copy_from_slice(&recv_time.serialize());
-                                resp_packet[44..54].copy_from_slice(&header.source_port_identity);
+                            let mut resp_packet = [0u8; 54];
+                            resp_packet[..34].copy_from_slice(&resp_header.serialize());
+                            resp_packet[34..44].copy_from_slice(&recv_time.serialize());
+                            resp_packet[44..54].copy_from_slice(&header.source_port_identity);
 
-                                if let Err(e) = event_socket.send_to(&resp_packet, src).await {
-                                    tracing::warn!("PTP master: Failed to send Delay_Resp to {}: {}", src, e);
-                                }
+                            if let Err(e) = event_socket.send_to(&resp_packet, src).await {
+                                tracing::warn!("PTP master: Failed to send Delay_Resp to {}: {}", src, e);
                             }
                         }
                     }
                 }
-                result = general_socket.recv_from(&mut general_buf) => {
-                    if let Ok((len, src)) = result {
-                        if let Ok(header) = PtpHeader::parse(&general_buf[..len]) {
-                            tracing::trace!("PTP master: Received {:?} on general port from {}", header.message_type, src);
-                        }
+                packet = channels.general_rx.recv() => {
+                    let Some(packet) = packet else {
+                        tracing::warn!("PTP master: shared PTP dispatcher closed");
+                        break;
+                    };
+                    if let Ok(header) = PtpHeader::parse(&packet.data) {
+                        tracing::trace!("PTP master: Received {:?} on general port from {}", header.message_type, packet.src);
                     }
                 }
             }
@@ -1808,38 +1789,10 @@ pub async fn run_ptp_slave(
     master_ip: std::net::IpAddr,
     offset_tx: tokio::sync::watch::Sender<ClockOffset>,
 ) -> Result<()> {
-    use tokio::net::UdpSocket;
-
-    // Bind to PTP ports (privileged, fall back to ephemeral)
-    let event_socket = match UdpSocket::bind(("0.0.0.0", PTP_EVENT_PORT)).await {
-        Ok(s) => {
-            tracing::info!("PTP slave bound to event port {}", PTP_EVENT_PORT);
-            s
-        }
-        Err(_) => {
-            let s = UdpSocket::bind("0.0.0.0:0").await?;
-            tracing::warn!(
-                "PTP slave using ephemeral event port {}",
-                s.local_addr()?.port()
-            );
-            s
-        }
-    };
-
-    let general_socket = match UdpSocket::bind(("0.0.0.0", PTP_GENERAL_PORT)).await {
-        Ok(s) => {
-            tracing::info!("PTP slave bound to general port {}", PTP_GENERAL_PORT);
-            s
-        }
-        Err(_) => {
-            let s = UdpSocket::bind("0.0.0.0:0").await?;
-            tracing::warn!(
-                "PTP slave using ephemeral general port {}",
-                s.local_addr()?.port()
-            );
-            s
-        }
-    };
+    // Share the process-wide 319/320 sockets with every other PTP flow.
+    let (registration, mut channels) = PtpRegistration::open(&[master_ip]).await?;
+    let event_socket = registration.event_socket().clone();
+    let general_socket = registration.general_socket().clone();
 
     let master_event = std::net::SocketAddr::new(master_ip, PTP_EVENT_PORT);
     let master_general = std::net::SocketAddr::new(master_ip, PTP_GENERAL_PORT);
@@ -1857,9 +1810,6 @@ pub async fn run_ptp_slave(
     let mut sequence_id: u16 = 0;
     let mut announce_seq: u16 = 0;
     let mut signaling_seq: u16 = 0;
-
-    let mut event_buf = [0u8; 256];
-    let mut general_buf = [0u8; 256];
 
     tracing::info!(
         "PTP slave started, listening for Sync from master {}",
@@ -1915,113 +1865,111 @@ pub async fn run_ptp_slave(
                     tracing::trace!("gPTP slave: Sent periodic Announce (seq={})", announce_seq);
                 }
             }
-            result = event_socket.recv_from(&mut event_buf) => {
-                match result {
-                    Ok((len, _src)) => {
-                        if let Ok(header) = PtpHeader::parse(&event_buf[..len]) {
-                            match header.message_type {
-                                PtpMessageType::Sync => {
-                                    t2 = Some(PtpTimestamp::now());
-                                    tracing::trace!(
-                                        "PTP: Received Sync (seq={})",
-                                        header.sequence_id
-                                    );
-                                }
-                                PtpMessageType::DelayResp => {
-                                    if len >= 44 {
-                                        if let Ok(t4) = PtpTimestamp::parse(&event_buf[34..44]) {
-                                            if let (Some(t1v), Some(t2v), Some(t3v)) =
-                                                (t1, t2, t3)
-                                            {
-                                                let t1_ns = t1v.to_nanos() as i128;
-                                                let t2_ns = t2v.to_nanos() as i128;
-                                                let t3_ns = t3v.to_nanos() as i128;
-                                                let t4_ns = t4.to_nanos() as i128;
+            packet = channels.event_rx.recv() => {
+                let Some(packet) = packet else {
+                    tracing::warn!("PTP slave: shared PTP dispatcher closed");
+                    break Ok(());
+                };
+                let data = &packet.data;
+                let len = data.len();
+                if let Ok(header) = PtpHeader::parse(data) {
+                    match header.message_type {
+                        PtpMessageType::Sync => {
+                            t2 = Some(PtpTimestamp::now());
+                            tracing::trace!(
+                                "PTP: Received Sync (seq={})",
+                                header.sequence_id
+                            );
+                        }
+                        PtpMessageType::DelayResp => {
+                            if len >= 44 {
+                                if let Ok(t4) = PtpTimestamp::parse(&data[34..44]) {
+                                    if let (Some(t1v), Some(t2v), Some(t3v)) =
+                                        (t1, t2, t3)
+                                    {
+                                        let t1_ns = t1v.to_nanos() as i128;
+                                        let t2_ns = t2v.to_nanos() as i128;
+                                        let t3_ns = t3v.to_nanos() as i128;
+                                        let t4_ns = t4.to_nanos() as i128;
 
-                                                let offset_val =
-                                                    ((t2_ns - t1_ns) + (t3_ns - t4_ns)) / 2;
-                                                let delay =
-                                                    ((t2_ns - t1_ns) - (t3_ns - t4_ns)) / 2;
+                                        let offset_val =
+                                            ((t2_ns - t1_ns) + (t3_ns - t4_ns)) / 2;
+                                        let delay =
+                                            ((t2_ns - t1_ns) - (t3_ns - t4_ns)) / 2;
 
-                                                let clock_offset = ClockOffset {
-                                                    offset_ns: offset_val as i64,
-                                                    error_ns: (delay.abs() / 2) as u64,
-                                                    rtt_ns: delay.abs() as u64,
-                                                };
+                                        let clock_offset = ClockOffset {
+                                            offset_ns: offset_val as i64,
+                                            error_ns: (delay.abs() / 2) as u64,
+                                            rtt_ns: delay.abs() as u64,
+                                        };
 
-                                                tracing::debug!(
-                                                    "PTP synchronized: offset={}ns, delay={}ns",
-                                                    clock_offset.offset_ns,
-                                                    clock_offset.rtt_ns
-                                                );
-                                                let _ = offset_tx.send(clock_offset);
-                                            }
-                                            // Clear for next cycle
-                                            t1 = None;
-                                            t2 = None;
-                                            t3 = None;
-                                        }
+                                        tracing::debug!(
+                                            "PTP synchronized: offset={}ns, delay={}ns",
+                                            clock_offset.offset_ns,
+                                            clock_offset.rtt_ns
+                                        );
+                                        let _ = offset_tx.send(clock_offset);
                                     }
+                                    // Clear for next cycle
+                                    t1 = None;
+                                    t2 = None;
+                                    t3 = None;
                                 }
-                                _ => {}
                             }
                         }
-                    }
-                    Err(e) => {
-                        tracing::warn!("PTP event socket error: {}", e);
+                        _ => {}
                     }
                 }
             }
-            result = general_socket.recv_from(&mut general_buf) => {
-                match result {
-                    Ok((len, _src)) => {
-                        if let Ok(header) = PtpHeader::parse(&general_buf[..len]) {
-                            if header.message_type == PtpMessageType::FollowUp && len >= 44 {
-                                if let Ok(ts) = PtpTimestamp::parse(&general_buf[34..44]) {
-                                    t1 = Some(ts);
-                                    tracing::trace!(
-                                        "PTP: Received Follow_Up (seq={}, t1={:?})",
-                                        header.sequence_id,
-                                        ts
-                                    );
+            packet = channels.general_rx.recv() => {
+                let Some(packet) = packet else {
+                    tracing::warn!("PTP slave: shared PTP dispatcher closed");
+                    break Ok(());
+                };
+                let data = &packet.data;
+                let len = data.len();
+                if let Ok(header) = PtpHeader::parse(data) {
+                    if header.message_type == PtpMessageType::FollowUp && len >= 44 {
+                        if let Ok(ts) = PtpTimestamp::parse(&data[34..44]) {
+                            t1 = Some(ts);
+                            tracing::trace!(
+                                "PTP: Received Follow_Up (seq={}, t1={:?})",
+                                header.sequence_id,
+                                ts
+                            );
 
-                                    // Send Delay_Req after receiving Follow_Up
-                                    sequence_id = sequence_id.wrapping_add(1);
-                                    let delay_header = PtpHeader::new(
-                                        PtpMessageType::DelayReq,
-                                        sequence_id,
-                                    );
+                            // Send Delay_Req after receiving Follow_Up
+                            sequence_id = sequence_id.wrapping_add(1);
+                            let delay_header = PtpHeader::new(
+                                PtpMessageType::DelayReq,
+                                sequence_id,
+                            );
 
-                                    // Capture timestamp just before send (t3)
-                                    // Note: Unlike Sync, Delay_Req includes timestamp in the packet
-                                    t3 = Some(PtpTimestamp::now());
+                            // Capture timestamp just before send (t3)
+                            // Note: Unlike Sync, Delay_Req includes timestamp in the packet
+                            t3 = Some(PtpTimestamp::now());
 
-                                    let mut delay_packet = [0u8; 44];
-                                    delay_packet[..34]
-                                        .copy_from_slice(&delay_header.serialize());
-                                    delay_packet[34..44]
-                                        .copy_from_slice(&t3.unwrap().serialize());
+                            let mut delay_packet = [0u8; 44];
+                            delay_packet[..34]
+                                .copy_from_slice(&delay_header.serialize());
+                            delay_packet[34..44]
+                                .copy_from_slice(&t3.unwrap().serialize());
 
-                                    if let Err(e) = event_socket
-                                        .send_to(&delay_packet, master_event)
-                                        .await
-                                    {
-                                        tracing::warn!(
-                                            "Failed to send Delay_Req: {}",
-                                            e
-                                        );
-                                    } else {
-                                        tracing::trace!(
-                                            "PTP: Sent Delay_Req (seq={})",
-                                            sequence_id
-                                        );
-                                    }
-                                }
+                            if let Err(e) = event_socket
+                                .send_to(&delay_packet, master_event)
+                                .await
+                            {
+                                tracing::warn!(
+                                    "Failed to send Delay_Req: {}",
+                                    e
+                                );
+                            } else {
+                                tracing::trace!(
+                                    "PTP: Sent Delay_Req (seq={})",
+                                    sequence_id
+                                );
                             }
                         }
-                    }
-                    Err(e) => {
-                        tracing::warn!("PTP general socket error: {}", e);
                     }
                 }
             }

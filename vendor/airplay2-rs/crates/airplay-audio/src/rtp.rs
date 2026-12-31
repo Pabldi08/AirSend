@@ -699,8 +699,8 @@ impl RtpSender {
     /// - Byte 1: 0xD7 (marker | PT=87)
     /// - Bytes 2-3: sequence number (BE u16)
     /// - Bytes 4-7: current RTP timestamp (BE u32)
-    /// - Bytes 8-11: PTP seconds (BE u32)
-    /// - Bytes 12-15: PTP fractional seconds (BE u32, fixed-point)
+    /// - Bytes 8-15: PTP clock time as a plain 64-bit nanosecond count (BE u64),
+    ///   the same layout HomePod and AirFlash use (not NTP seconds/fraction)
     /// - Bytes 16-19: next RTP timestamp (BE u32)
     /// - Bytes 20-27: master clock ID (8 bytes)
     pub fn prepare_ptp_sync(
@@ -736,12 +736,8 @@ impl RtpSender {
         // Current RTP timestamp
         packet[4..8].copy_from_slice(&current_rtp_ts.to_be_bytes());
 
-        // PTP time: seconds(32) + fraction(32)
-        let ptp_secs = (ptp_clock_ns / 1_000_000_000) as u32;
-        let ptp_nanos = ptp_clock_ns % 1_000_000_000;
-        let ptp_frac = ((ptp_nanos << 32) / 1_000_000_000) as u32;
-        packet[8..12].copy_from_slice(&ptp_secs.to_be_bytes());
-        packet[12..16].copy_from_slice(&ptp_frac.to_be_bytes());
+        // PTP time: plain 64-bit nanoseconds, matching HomePod's 0xD7 anchor.
+        packet[8..16].copy_from_slice(&ptp_clock_ns.to_be_bytes());
 
         // Next RTP timestamp
         packet[16..20].copy_from_slice(&next_rtp_ts.to_be_bytes());
@@ -751,8 +747,8 @@ impl RtpSender {
 
         if self.sync_sequence <= 2 {
             tracing::info!(
-                "DIAG PTP sync #{}: dest={}, rtp_ts={}, ptp_secs={}, ptp_frac={}, clock_id={:02x?}",
-                self.sync_sequence - 1, dest, current_rtp_ts, ptp_secs, ptp_frac, master_clock_id
+                "DIAG PTP sync #{}: dest={}, rtp_ts={}, ptp_ns={}, clock_id={:02x?}",
+                self.sync_sequence - 1, dest, current_rtp_ts, ptp_clock_ns, master_clock_id
             );
         }
 
@@ -1543,13 +1539,11 @@ mod tests {
             let mut buf = [0u8; 64];
             listener.recv_from(&mut buf).unwrap();
 
-            // Bytes 8-11: PTP seconds
-            let secs = u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]);
-            assert_eq!(secs, 188748, "PTP seconds should be device uptime");
-
-            // Bytes 12-15: PTP fraction (0.5s = 0x80000000)
-            let frac = u32::from_be_bytes([buf[12], buf[13], buf[14], buf[15]]);
-            assert_eq!(frac, 0x80000000, "PTP fraction for 0.5s should be 0x80000000");
+            // Bytes 8-15: plain 64-bit nanoseconds, big-endian (HomePod layout).
+            let encoded = u64::from_be_bytes([
+                buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15],
+            ]);
+            assert_eq!(encoded, ptp_ns, "0xD7 anchor time must be raw 64-bit nanoseconds");
         }
 
         #[test]
