@@ -11,11 +11,13 @@
 
 mod ntp;
 mod ptp;
+mod ptp_dispatch;
 mod bmca_clock;
 mod clock;
 mod traits;
 
 pub use ntp::{NtpTimingClient, NtpTimingServer};
 pub use ptp::{PtpClient, PtpMaster, PTP_EVENT_PORT, PTP_GENERAL_PORT, send_ptp_sync, send_ptp_announce, send_ptp_signaling, send_mac_style_signaling, send_stop_signaling, run_ptp_slave, run_bmca_yield_flow, run_ptp_group_master_flow};
+pub use ptp_dispatch::{PtpChannels, PtpInbound, PtpRegistration};
 pub use clock::{Clock, TimestampPair, ClockOffset, NTP_EPOCH_OFFSET, unix_to_ntp, ntp_to_unix, samples_to_ns, ns_to_samples};
 pub use traits::TimingProtocol;

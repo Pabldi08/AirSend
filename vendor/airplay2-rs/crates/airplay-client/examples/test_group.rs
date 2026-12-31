@@ -108,12 +108,8 @@ fn build_ptp_sync_packet(
     // Current RTP timestamp
     packet[4..8].copy_from_slice(&current_rtp_ts.to_be_bytes());
 
-    // PTP time: seconds(32) + fraction(32)
-    let ptp_secs = (ptp_clock_ns / 1_000_000_000) as u32;
-    let ptp_nanos = ptp_clock_ns % 1_000_000_000;
-    let ptp_frac = ((ptp_nanos << 32) / 1_000_000_000) as u32;
-    packet[8..12].copy_from_slice(&ptp_secs.to_be_bytes());
-    packet[12..16].copy_from_slice(&ptp_frac.to_be_bytes());
+    // PTP time: plain 64-bit nanoseconds (HomePod 0xD7 anchor layout)
+    packet[8..16].copy_from_slice(&ptp_clock_ns.to_be_bytes());
 
     // Next RTP timestamp
     packet[16..20].copy_from_slice(&next_rtp_ts.to_be_bytes());
